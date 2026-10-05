@@ -445,11 +445,12 @@ def import_ha_statistics(config, db_file):
         })
 
     metadata = {
-        'has_mean': False,
         'has_sum': True,
+        'mean_type': 0,  # StatisticMeanType.NONE
         'name': 'SJ Water Usage',
         'source': 'sjwater',
         'statistic_id': stat_id,
+        'unit_class': 'volume',
         'unit_of_measurement': 'gal',
     }
     ha_ws_call(
