@@ -48,7 +48,9 @@ sub updateCurrentConditions {
     my ($self) = @_;
 
     my $statement = qq(SELECT
-                     outTemp, rainRate, outHumidity, barometer, rain
+                     outTemp, rainRate, outHumidity, barometer, rain,
+                     dewpoint, windSpeed, windDir, UV, radiation,
+                     heatindex, windchill
                      from archive
                      order by datetime desc limit 1);
     if ( my @row = $self->executeQuery($statement, $dbh) ) {
@@ -60,6 +62,13 @@ sub updateCurrentConditions {
         $self->{outHumidity}   = sprintf("%.1f", $row[2]);
         $self->{barometer}     = sprintf("%.2f", $row[3]);
         $self->{intervalRain}  = sprintf("%.4f", $row[4] // 0);
+        # Tempest fields can be NULL (windDir when calm); publish JSON null.
+        my @fmt = ('%.1f', '%.1f', '%d', '%.1f', '%.0f', '%.1f', '%.1f');
+        my @keys = qw(dewpoint windSpeed windDir UV radiation heatindex windchill);
+        for my $i (0 .. $#keys) {
+            my $v = $row[ 5 + $i ];
+            $self->{ $keys[$i] } = defined $v ? sprintf( $fmt[$i], $v ) : 'null';
+        }
     }
 }
 
@@ -93,6 +102,25 @@ sub update24hTempChange {
     if ( my @row = $self->executeQuery($statement, $dbh) ) {
         $self->{out24hTemp} = $row[0];
         $self->{out24hTempChange} = sprintf('%.1f', $self->{outTemp} - $row[0]);
+    }
+}
+
+# Rain totals since local midnight, the 1st of the month, Jan 1 and Oct 1 (water year),
+# summed from the archive so they survive restarts and never double count.
+sub updateRainTotals {
+    my ($self) = @_;
+    my $season = (localtime)[4] >= 9 ? "'start of year', '+9 months'" : "'start of year', '-3 months'";
+    my $statement = qq!SELECT
+        sum(CASE WHEN datetime >= strftime('%s','now','localtime','start of day','utc') THEN rain END),
+        sum(CASE WHEN datetime >= strftime('%s','now','localtime','start of month','utc') THEN rain END),
+        sum(CASE WHEN datetime >= strftime('%s','now','localtime','start of year','utc') THEN rain END),
+        sum(CASE WHEN datetime >= strftime('%s','now','localtime',$season,'utc') THEN rain END)
+        from archive
+        where datetime >= min(strftime('%s','now','localtime',$season,'utc'),
+                              strftime('%s','now','localtime','start of year','utc'))!;
+    if ( my @row = $self->executeQuery($statement, $dbh) ) {
+        my @keys = qw(rainToday rainMonth rainYear rainSeason);
+        $self->{ $keys[$_] } = sprintf( "%.2f", $row[$_] // 0 ) for 0 .. $#keys;
     }
 }
 
@@ -544,7 +572,18 @@ sub getBarometer     { my ($self) = @_; return $self->{barometer}; }
 sub getRainRate      { my ($self) = @_; return $self->{rainRate}; }
 sub getRain          { my ($self) = @_; return $self->{rain}; }
 sub getIntervalRain  { my ($self) = @_; return $self->{intervalRain}; }
+sub getRainToday     { my ($self) = @_; return $self->{rainToday}; }
+sub getRainMonth     { my ($self) = @_; return $self->{rainMonth}; }
+sub getRainYear      { my ($self) = @_; return $self->{rainYear}; }
+sub getRainSeason    { my ($self) = @_; return $self->{rainSeason}; }
 sub getWindGust      { my ($self) = @_; return $self->{wind_gust}; }
+sub getDewpoint      { my ($self) = @_; return $self->{dewpoint}; }
+sub getWindSpeed     { my ($self) = @_; return $self->{windSpeed}; }
+sub getWindDir       { my ($self) = @_; return $self->{windDir}; }
+sub getUV            { my ($self) = @_; return $self->{UV}; }
+sub getRadiation     { my ($self) = @_; return $self->{radiation}; }
+sub getHeatIndex     { my ($self) = @_; return $self->{heatindex}; }
+sub getWindChill     { my ($self) = @_; return $self->{windchill}; }
 sub getWarningText   { my ($self) = @_; return $self->{ar_warning_text}; }
 
 sub getLastHourInTempDiff {
@@ -636,6 +675,7 @@ sub updateData {
     $self->updateSecondsSinceLastRain();
     $self->update24hTempChange();
     $self->update24hRain();
+    $self->updateRainTotals();
     $self->updateWindGust();
     $self->updateHourTempDiff(1, 'outTemp');
     #$self->updateHourTempDiff(1, 'inTemp');

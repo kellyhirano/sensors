@@ -98,8 +98,30 @@ my $mqtt_json =
   . $weather->getIntervalRain
   . qq(, "last_day_rain": )
   . $weather->getRain
+  . qq(, "rain_today": )
+  . $weather->getRainToday
+  . qq(, "rain_month": )
+  . $weather->getRainMonth
+  . qq(, "rain_year": )
+  . $weather->getRainYear
+  . qq(, "rain_season": )
+  . $weather->getRainSeason
   . qq(, "wind_gust": )
   . $weather->getWindGust
+  . qq(, "wind_speed": )
+  . $weather->getWindSpeed
+  . qq(, "wind_dir": )
+  . $weather->getWindDir
+  . qq(, "dewpoint": )
+  . $weather->getDewpoint
+  . qq(, "heat_index": )
+  . $weather->getHeatIndex
+  . qq(, "wind_chill": )
+  . $weather->getWindChill
+  . qq(, "uv": )
+  . $weather->getUV
+  . qq(, "solar_radiation": )
+  . $weather->getRadiation
   . qq(});
 print STDERR "$mqtt_json\n" unless $silent_output;
 $mqtt->retain('weewx/sensor' => $mqtt_json);
