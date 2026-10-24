@@ -1,11 +1,19 @@
 import base64
 import logging
+import os
+import sqlite3
+import time
+
+import pytest
 
 from rainforest_loop import (
     format_load_string,
     create_request_body,
     create_request_headers,
     extract_load_from_xml,
+    get_hourly_average,
+    get_24h_comparison,
+    get_peak_today,
 )
 
 
@@ -126,3 +134,57 @@ class TestCreateRequestHeaders:
         headers = create_request_headers(config, logging)
         expected_b64 = base64.b64encode(b'user@host:p@ss:w0rd').decode('UTF-8')
         assert headers['Authorization'] == f'Basic {expected_b64}'
+
+
+# --- SQLite aggregates (datetime column is UTC via CURRENT_TIMESTAMP) ---
+
+@pytest.fixture
+def db_file(tmp_path):
+    path = str(tmp_path / 'sensors.db')
+    with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'rainforest.sql')) as f:
+        schema = f.read()
+    conn = sqlite3.connect(path)
+    conn.executescript(schema)
+    # One sample per minute: 1.0 kW for the last hour, 9.0 kW 2-8h ago,
+    # 2.0 kW around 24h ago.
+    rows = [(f'-{m} minutes', 1.0) for m in range(0, 60)]
+    rows += [(f'-{m} minutes', 9.0) for m in range(120, 480)]
+    rows += [(f'-{m} minutes', 2.0) for m in range(23 * 60 + 5, 25 * 60 - 5)]
+    for offset, load in rows:
+        conn.execute("insert into rainforest (datetime, load) values (datetime('now', ?), ?)", (offset, load))
+    conn.commit()
+    conn.close()
+    return path
+
+
+@pytest.fixture
+def pacific_tz():
+    old = os.environ.get('TZ')
+    os.environ['TZ'] = 'America/Los_Angeles'
+    time.tzset()
+    yield
+    if old is None:
+        del os.environ['TZ']
+    else:
+        os.environ['TZ'] = old
+    time.tzset()
+
+
+class TestAggregatesUseUtc:
+    def test_hourly_average_covers_only_last_hour(self, db_file, pacific_tz):
+        result = get_hourly_average(db_file)
+        assert result == {'avg_kw': 1.0, 'sample_count': 60}
+
+    def test_24h_comparison_window(self, db_file, pacific_tz):
+        result = get_24h_comparison(db_file)
+        assert result == {'current_hour_avg': 1.0, 'hour_24h_ago_avg': 2.0, 'diff_kw': -1.0}
+
+    def test_peak_time_is_local(self, db_file, pacific_tz):
+        conn = sqlite3.connect(db_file)
+        conn.execute("insert into rainforest (datetime, load) values (datetime('now', '-1 second'), 50.0)")
+        local_hhmm = conn.execute("select strftime('%H:%M', 'now', '-1 second', 'localtime')").fetchone()[0]
+        conn.commit()
+        conn.close()
+        result = get_peak_today(db_file)
+        assert result['peak_kw'] == 50.0
+        assert result['peak_time'] == local_hhmm

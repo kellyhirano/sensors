@@ -73,14 +73,17 @@ def format_load_string(raw_load):
 
 
 def get_hourly_average(db_file):
-  """Calculate average load over the last 60 minutes."""
+  """Calculate average load over the last 60 minutes.
+
+  The datetime column is UTC (CURRENT_TIMESTAMP), so compare against UTC now.
+  """
   try:
     connection = sqlite3.connect(db_file, timeout=30)
     cursor = connection.cursor()
     cursor.execute("""
       SELECT AVG(load), COUNT(*)
       FROM rainforest
-      WHERE datetime >= datetime('now', '-60 minutes', 'localtime')
+      WHERE datetime >= datetime('now', '-60 minutes')
     """)
     row = cursor.fetchone()
     connection.close()
@@ -105,7 +108,7 @@ def get_24h_comparison(db_file):
     cursor.execute("""
       SELECT AVG(load)
       FROM rainforest
-      WHERE datetime >= datetime('now', '-60 minutes', 'localtime')
+      WHERE datetime >= datetime('now', '-60 minutes')
     """)
     current_avg = cursor.fetchone()[0]
 
@@ -113,8 +116,8 @@ def get_24h_comparison(db_file):
     cursor.execute("""
       SELECT AVG(load)
       FROM rainforest
-      WHERE datetime >= datetime('now', '-25 hours', 'localtime')
-        AND datetime < datetime('now', '-23 hours', 'localtime')
+      WHERE datetime >= datetime('now', '-25 hours')
+        AND datetime < datetime('now', '-23 hours')
     """)
     past_avg = cursor.fetchone()[0]
     connection.close()
@@ -159,7 +162,7 @@ def get_peak_today(db_file):
     connection = sqlite3.connect(db_file, timeout=30)
     cursor = connection.cursor()
     cursor.execute("""
-      SELECT MAX(load), datetime
+      SELECT MAX(load), datetime(datetime, 'localtime')
       FROM rainforest
       WHERE date(datetime, 'localtime') = date('now', 'localtime')
     """)
