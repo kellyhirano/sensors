@@ -12,6 +12,7 @@ import sqlite3
 import paho.mqtt.publish as publish
 import logging
 import logging.handlers
+import urllib.parse
 import urllib.request
 
 # Only one proess allowed to be running
@@ -279,6 +280,36 @@ def extract_load_from_xml(raw_xml):
   ## Will return 'None" on error/no match
 
 
+def extract_connection_status(raw_xml):
+  """
+  Return the meter's DeviceDetails/ConnectionStatus (e.g. 'Connected', 'Not joined'),
+  or None if the response has no such element or cannot be parsed.
+  While the meter is not joined, the EAGLE keeps returning its last demand reading.
+  """
+
+  try:
+    return ET.fromstring(raw_xml).findtext("./DeviceDetails/ConnectionStatus")
+  except ET.ParseError:
+    return None
+
+
+def heartbeat_with_status(heartbeat_url, status, msg):
+  """
+  Return the Uptime Kuma push URL with its query replaced by status and msg.
+  """
+
+  parts = urllib.parse.urlsplit(heartbeat_url)
+  query = urllib.parse.urlencode({'status': status, 'msg': msg})
+  return urllib.parse.urlunsplit(parts._replace(query=query))
+
+
+def push_heartbeat(url):
+  try:
+    urllib.request.urlopen(url, timeout=5).close()
+  except Exception:
+    pass
+
+
 # Gather our code in a main() function
 def main():
     """
@@ -348,6 +379,20 @@ def main():
         time.sleep(while_loop_sleep * 2)
         continue
 
+      ## A meter that is not joined still returns its last reading: don't record it
+      meter_status = extract_connection_status(xml_response)
+      if meter_status is not None and meter_status != 'Connected':
+        curr_time = time.localtime()
+        if curr_time[4] % 5 == 0 and curr_time[4] != last_aggregate_minute:
+          last_aggregate_minute = curr_time[4]
+          logging.warning('EAGLE meter ConnectionStatus: ' + meter_status)
+          if heartbeat_url:
+            push_heartbeat(heartbeat_with_status(
+                heartbeat_url, 'down', 'EAGLE meter ' + meter_status + '; readings frozen'))
+        connection.close()
+        time.sleep(while_loop_sleep)
+        continue
+
       ## Parse the XML
       formatted_load = extract_load_from_xml(xml_response)
 
@@ -365,10 +410,7 @@ def main():
           last_aggregate_minute = curr_time[4]
           publish_aggregate_metrics(db_file, mqtt_host)
           if heartbeat_url:
-            try:
-              urllib.request.urlopen(heartbeat_url, timeout=5).close()
-            except Exception:
-              pass
+            push_heartbeat(heartbeat_url)
 
       connection.close()
       time.sleep(while_loop_sleep)

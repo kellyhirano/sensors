@@ -11,6 +11,8 @@ from rainforest_loop import (
     create_request_body,
     create_request_headers,
     extract_load_from_xml,
+    extract_connection_status,
+    heartbeat_with_status,
     get_hourly_average,
     get_24h_comparison,
     get_peak_today,
@@ -94,6 +96,39 @@ class TestExtractLoadFromXml:
 
     def test_empty_bytes_returns_none(self):
         assert extract_load_from_xml(b"") is None
+
+
+# --- extract_connection_status / heartbeat_with_status ---
+
+def _device_xml(status):
+    return ("<Device><DeviceDetails><Name>Power Meter</Name>"
+            "<ConnectionStatus>%s</ConnectionStatus></DeviceDetails>"
+            "<Components/></Device>" % status).encode()
+
+
+class TestConnectionStatus:
+    def test_connected(self):
+        assert extract_connection_status(_device_xml("Connected")) == "Connected"
+
+    def test_not_joined(self):
+        assert extract_connection_status(_device_xml("Not joined")) == "Not joined"
+
+    def test_missing_element_returns_none(self):
+        assert extract_connection_status(b"<Device><Components/></Device>") is None
+
+    def test_invalid_xml_returns_none(self):
+        assert extract_connection_status(b"not xml") is None
+
+
+class TestHeartbeatWithStatus:
+    def test_replaces_existing_query(self):
+        url = heartbeat_with_status(
+            "http://kuma:3001/api/push/abc?status=up&msg=OK&ping=", "down", "EAGLE meter Not joined")
+        assert url == "http://kuma:3001/api/push/abc?status=down&msg=EAGLE+meter+Not+joined"
+
+    def test_adds_query(self):
+        url = heartbeat_with_status("http://kuma:3001/api/push/abc", "down", "x")
+        assert url == "http://kuma:3001/api/push/abc?status=down&msg=x"
 
 
 # --- create_request_body ---
