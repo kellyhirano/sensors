@@ -327,6 +327,9 @@ def main():
         datefmt="%Y-%m-%d %H:%M:%S"))
     logging.getLogger().addHandler(handler)
     logging.getLogger().setLevel(logging.WARN)
+    # paho 2.x logs "Client is not connected" at ERROR on every clean publish.single()
+    # disconnect. Real publish failures raise and are logged by publish_to_mqtt().
+    logging.getLogger('paho.mqtt.client').setLevel(logging.CRITICAL)
 
     request_body = create_request_body(config, logging)
     request_headers = create_request_headers(config, logging)
