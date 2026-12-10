@@ -88,7 +88,7 @@ heartbeat_url = <uptime kuma push url>
 | `homeassistant/sensor/sjwater_*_usage/config` and `homeassistant/sensor/sjwater_portal_last_updated/config` | Retained MQTT discovery configs published by `get_water.py`. |
 | `weathergov/forecast` | NWS API 7-day forecast (replaces HTML scraping). |
 | `weathergov/warnings` | NWS active alerts for point 37.3228,-122.0566. |
-| `weathergov/temptrend` | 7-day temp chart data (-3..+3 days): actual (weewx), forecast (NWS), normals (NCEI 1991-2020, station USW00023293), records (GHCND, min/max blended across airport USW00023293 1998-present + long-history COOP USC00047821 1893-2007). |
+| `weathergov/temptrend` | 7-day temp chart data (-3..+3 days): actual (weewx), forecast (NWS), normals (NCEI 1991-2020, station USW00023293), records (GHCND, min/max blended across airport USW00023293 1998-present + long-history COOP USC00047821 1893-2007), `precip_chance` (highest NWS chance of precipitation among the periods starting that day; null for past days or when NWS gives none). |
 
 ## Verification
 

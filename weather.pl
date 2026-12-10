@@ -343,6 +343,20 @@ sub get_nws_day_temps {
     return ($high, $low);
 }
 
+# Highest NWS chance of precipitation (%) among the periods that start on
+# $date_str (day and night); undef when NWS gives none for that date.
+sub get_nws_day_precip {
+    my ($periods, $date_str) = @_;
+    my $max;
+    for my $p (@$periods) {
+        next unless ($p->{startTime} // '') =~ /^\Q$date_str\E/;
+        my $obj = $p->{probabilityOfPrecipitation};
+        next unless ref($obj) eq 'HASH' && defined $obj->{value};
+        $max = $obj->{value} if !defined($max) || $obj->{value} > $max;
+    }
+    return defined($max) ? $max + 0 : undef;
+}
+
 sub fetch_normals {
     my ($mm_dd) = @_;
 
@@ -509,7 +523,7 @@ sub build_temptrend {
         my $mm_dd      = strftime('%m-%d',    localtime($epoch));
         my $label      = substr(strftime('%a', localtime($epoch)), 0, 2);
 
-        my ($actual_high, $actual_low, $forecast_high, $forecast_low);
+        my ($actual_high, $actual_low, $forecast_high, $forecast_low, $precip_chance);
 
         # Past and today: query weewx for actual high/low
         if ($offset <= 0 && $dbh) {
@@ -535,6 +549,7 @@ sub build_temptrend {
         # Today and future: get NWS forecast
         if ($offset >= 0) {
             ($forecast_high, $forecast_low) = get_nws_day_temps($periods, $date_str);
+            $precip_chance = get_nws_day_precip($periods, $date_str);
         }
 
         # Normals
@@ -550,6 +565,7 @@ sub build_temptrend {
             actual_low       => $actual_low,
             forecast_high    => defined($forecast_high) ? $forecast_high + 0 : undef,
             forecast_low     => defined($forecast_low)  ? $forecast_low  + 0 : undef,
+            precip_chance    => $precip_chance,
             normal_high      => defined($normal_high)   ? $normal_high   + 0 : undef,
             normal_low       => defined($normal_low)    ? $normal_low    + 0 : undef,
             record_high      => $rec->{record_high},
