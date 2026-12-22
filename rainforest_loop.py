@@ -303,6 +303,19 @@ def heartbeat_with_status(heartbeat_url, status, msg):
   return urllib.parse.urlunsplit(parts._replace(query=query))
 
 
+def disconnected_heartbeat(heartbeat_url, meter_status, seconds_since_reading):
+  """
+  Heartbeat URL to push while the meter is not connected. The link can drop for ~30 s many
+  times an hour and recover, so only report down after 5 minutes without a live reading
+  (seconds_since_reading is None if there has been none since startup).
+  """
+
+  if seconds_since_reading is not None and seconds_since_reading < 300:
+    return heartbeat_url
+  return heartbeat_with_status(
+      heartbeat_url, 'down', 'EAGLE meter ' + meter_status + '; readings frozen')
+
+
 def push_heartbeat(url):
   try:
     urllib.request.urlopen(url, timeout=5).close()
@@ -336,6 +349,7 @@ def main():
 
     last_save_minute = -1
     last_aggregate_minute = -1
+    last_reading = None
     while_loop_sleep = 3
     mqtt_host = config.get('ALL', 'mqtt_host')
     db_file = config.get('ALL', 'db_file')
@@ -390,8 +404,8 @@ def main():
           last_aggregate_minute = curr_time[4]
           logging.warning('EAGLE meter ConnectionStatus: ' + meter_status)
           if heartbeat_url:
-            push_heartbeat(heartbeat_with_status(
-                heartbeat_url, 'down', 'EAGLE meter ' + meter_status + '; readings frozen'))
+            since = None if last_reading is None else time.monotonic() - last_reading
+            push_heartbeat(disconnected_heartbeat(heartbeat_url, meter_status, since))
         connection.close()
         time.sleep(while_loop_sleep)
         continue
@@ -400,6 +414,7 @@ def main():
       formatted_load = extract_load_from_xml(xml_response)
 
       if ( formatted_load is not None  ):
+        last_reading = time.monotonic()
         publish_to_mqtt(mqtt_host, '{"instantaneous": ' + formatted_load + '}', 'load')
 
         ## Don't save to the db more than once a minute

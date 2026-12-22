@@ -12,6 +12,7 @@ from rainforest_loop import (
     create_request_headers,
     extract_load_from_xml,
     extract_connection_status,
+    disconnected_heartbeat,
     heartbeat_with_status,
     get_hourly_average,
     get_24h_comparison,
@@ -129,6 +130,17 @@ class TestHeartbeatWithStatus:
     def test_adds_query(self):
         url = heartbeat_with_status("http://kuma:3001/api/push/abc", "down", "x")
         assert url == "http://kuma:3001/api/push/abc?status=down&msg=x"
+
+
+class TestDisconnectedHeartbeat:
+    URL = "http://kuma:3001/api/push/abc?status=up&msg=OK"
+
+    def test_brief_drop_stays_up(self):
+        assert disconnected_heartbeat(self.URL, "Disconnected", 30) == self.URL
+
+    @pytest.mark.parametrize("since", [300, 3600, None])
+    def test_sustained_or_unknown_is_down(self, since):
+        assert "status=down" in disconnected_heartbeat(self.URL, "Not joined", since)
 
 
 # --- create_request_body ---
