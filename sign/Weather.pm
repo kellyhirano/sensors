@@ -516,8 +516,8 @@ sub abbrevForecast {
     $forecast_text =~ s/ mph//ig;
 
     # small numbers
-    $forecast_text =~ s/(?: amounts|accumulation) of less than/ </ig;
-    $forecast_text =~ s/(?: amounts|accumulation) of more than/ >/ig;
+    $forecast_text =~ s/(?: amounts?| accumulation)?(?: of)? less than/ </ig;
+    $forecast_text =~ s/(?: amounts?| accumulation)?(?: of)? more than/ >/ig;
     $forecast_text =~ s/(?: a)? tenth(?:(?: of an)? inch)?/ .1"/ig;
     $forecast_text =~ s/ three quarters(?:(?: of an)? inch)?/ .75"/ig;
     $forecast_text =~ s/(?: a)? quarter(?:(?: of an)? inch)?/ .25"/ig;
@@ -530,7 +530,7 @@ sub abbrevForecast {
     # spaces
     $forecast_text =~ s/\s+$//;
     $forecast_text =~ s/\s{2,}/ /g;
-    $forecast_text =~ s/< /</g;
+    $forecast_text =~ s/(<|(?<!-)>) (?=[.\d])/$1/g;
 
     # more cleaning
     $forecast_text =~ s/Winds could gust/Gusts to/;
