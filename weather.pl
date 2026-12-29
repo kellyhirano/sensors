@@ -10,6 +10,7 @@ use Getopt::Long;
 use DBI;
 use POSIX qw(strftime mktime);
 use Text::ParseWords qw(parse_line);
+use Time::Local qw(timegm);
 use strict;
 
 # --- Constants ---
@@ -165,6 +166,19 @@ if ($exclude_forecast) {
     exit(0);
 }
 
+# --- Publish weathergov/hourly (before the forecast fetch, which can die) ---
+unless ($verify_forecast) {
+    my $nws_hourly = eval { fetch_url_json("$k_nws_forecast_url/hourly") };
+    my $hours      = eval { build_hourly($nws_hourly->{properties}{periods}) } || [];
+    if (@$hours) {
+        $mqtt_json = hourly_json($hours);
+        print STDERR "HOURLY: $mqtt_json\n" unless $silent_output;
+        $mqtt->retain('weathergov/hourly' => $mqtt_json);
+    } else {
+        print STDERR "HOURLY: NWS hourly fetch failed; keeping the last published hours\n";
+    }
+}
+
 # --- Fetch NWS API forecast ---
 my $nws_data = fetch_url_json($k_nws_forecast_url);
 die "Failed to fetch NWS forecast\n" unless $nws_data && $nws_data->{properties}{periods};
@@ -225,6 +239,43 @@ sub real_alerts {
         push @real, { map { $_ => $props->{$_} } @fields };
     }
     return \@real;
+}
+
+# The next 36 hours, starting with the current one, cut to what a small display shows.
+sub build_hourly {
+    my ($periods) = @_;
+    my @hours;
+    for my $p (@$periods) {
+        # NWS can still list hours that are over.
+        my ($y, $mon, $d, $h, $min, $s, $sign, $oh, $om) = ($p->{startTime} // '')
+            =~ /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)([+-])(\d\d):(\d\d)$/ or next;
+        my $start = timegm($s, $min, $h, $d, $mon - 1, $y) - "${sign}1" * ($oh * 3600 + $om * 60);
+        next if $start + 3600 <= time;
+        my $precip = $p->{probabilityOfPrecipitation};
+        my ($wind) = sort { $b <=> $a } ($p->{windSpeed} // '') =~ /(\d+)/g;
+        push @hours, {
+            start         => $p->{startTime},
+            temp          => $p->{temperature},
+            precip_chance => ref($precip) eq 'HASH' ? $precip->{value} : undef,
+            wind          => defined($wind) ? $wind + 0 : undef,
+            wind_dir      => $p->{windDirection},
+            forecast      => $p->{shortForecast},
+            daytime       => $p->{isDaytime},
+        };
+        last if @hours == 36;
+    }
+    return \@hours;
+}
+
+# The reader's MQTT buffer is 8 KB and it would lose a bigger message whole, so drop the last hours instead.
+sub hourly_json {
+    my ($hours) = @_;
+    my $checked_at = strftime('%Y-%m-%dT%H:%M:%SZ', gmtime);
+    while (1) {
+        my $json = JSON->new->ascii->canonical->encode({ checked_at => $checked_at, hours => $hours });
+        return $json if length($json) < 7000;
+        pop @$hours;
+    }
 }
 
 sub fetch_url_json {
