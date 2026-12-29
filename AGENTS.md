@@ -23,7 +23,7 @@ Python scripts that poll IoT sensors and publish JSON to MQTT (with `retain=True
 | `get_pool.py` | One-shot | cron */5m |
 | `get_pollen.py` | One-shot | cron 0 * * * * (hourly) |
 | `get_water.py` | One-shot | cron 0 */4 * * * (every 4h) |
-| `weather.pl` | One-shot | cron */10m |
+| `weather.pl` | One-shot | cron 1 * * * * (full run) and 6-59/5 * * * * (`--exclude-forecast`) |
 | `rainforest_loop.py` | Continuous | systemd service |
 
 ## Build, Test, and Development Commands
@@ -87,7 +87,7 @@ heartbeat_url = <uptime kuma push url>
 | `sjwater/hourly` | Gallons, leak_gallons, unavailable_gallons, date, hour, last_updated (latest interval, even when 0 gallons). |
 | `homeassistant/sensor/sjwater_*_usage/config` and `homeassistant/sensor/sjwater_portal_last_updated/config` | Retained MQTT discovery configs published by `get_water.py`. |
 | `weathergov/forecast` | NWS API 7-day forecast (replaces HTML scraping). |
-| `weathergov/warnings` | NWS active alerts for point 37.3228,-122.0566. |
+| `weathergov/warnings` | NWS active alerts for point 37.3228,-122.0566, refreshed on every `weather.pl` run (5 min): `title`, `desc` ("thru ..."), and ISO 8601 `start`/`end` (null if NWS gives none). `start` can be in the future. Test and cancelled alerts are left out. If the NWS request fails, the last list stays. |
 | `weathergov/temptrend` | 7-day temp chart data (-3..+3 days): actual (weewx), forecast (NWS), normals (NCEI 1991-2020, station USW00023293), records (GHCND, min/max blended across airport USW00023293 1998-present + long-history COOP USC00047821 1893-2007), `precip_chance` (highest NWS chance of precipitation among the periods starting that day; null for past days or when NWS gives none). |
 
 ## Verification

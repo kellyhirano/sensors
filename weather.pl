@@ -144,6 +144,20 @@ $mqtt->retain('weewx/sensor' => $mqtt_json);
     system("wget -q -O /dev/null '$heartbeat_url' 2>/dev/null") if $heartbeat_url;
 }
 
+# --- NWS Alerts/Warnings (every run, and before the forecast fetch, which can die) ---
+unless ($verify_forecast) {
+    my $nws_alerts = eval { fetch_url_json($k_nws_alerts_url) };
+    # On a failed fetch, keep the retained list: publishing [] would look like an all-clear.
+    if (ref($nws_alerts) eq 'HASH' && ref($nws_alerts->{features}) eq 'ARRAY') {
+        my @warnings = build_warnings_from_nws($nws_alerts);
+        $mqtt_json = to_json(\@warnings);
+        print STDERR "WARNINGS: $mqtt_json\n" unless $silent_output;
+        $mqtt->retain('weathergov/warnings' => $mqtt_json);
+    } else {
+        print STDERR "WARNINGS: NWS alerts fetch failed; keeping the last published list\n";
+    }
+}
+
 if ($exclude_forecast) {
     $mqtt->disconnect();
     exit(0);
@@ -166,14 +180,6 @@ if ($verify_forecast) {
 $mqtt_json = to_json(\@forecasts);
 print STDERR "FORECAST: $mqtt_json\n" unless $silent_output;
 $mqtt->retain('weathergov/forecast' => $mqtt_json);
-
-# --- NWS Alerts/Warnings ---
-my $nws_alerts = eval { fetch_url_json($k_nws_alerts_url) };
-my @warnings = ($nws_alerts && $nws_alerts->{features})
-    ? build_warnings_from_nws($nws_alerts) : ();
-$mqtt_json = to_json(\@warnings);
-print STDERR "WARNINGS: $mqtt_json\n" unless $silent_output;
-$mqtt->retain('weathergov/warnings' => $mqtt_json);
 
 # --- Temptrend ---
 my $temptrend = build_temptrend($nws_periods);
@@ -278,10 +284,17 @@ sub build_warnings_from_nws {
         my $props = $feature->{properties} // {};
         my $event = uc($props->{event} // '');
         next unless $event;
+        next if ($props->{status} // 'Actual') ne 'Actual' || ($props->{messageType} // '') eq 'Cancel';
         my $end_time = $props->{ends} || $props->{expires} || '';
         my $end_desc = format_alert_time($end_time);
         my $desc = $end_desc ? 'thru ' . $end_desc : '';
-        push @warnings, { title => $event, desc => $desc };
+        # NWS lists an alert as active before it starts; start/end let readers tell.
+        push @warnings, {
+            title => $event,
+            desc  => $desc,
+            start => $props->{onset} || $props->{effective} || undef,
+            end   => $end_time || undef,
+        };
     }
     return @warnings;
 }
