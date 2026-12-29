@@ -6,12 +6,15 @@ use DBI;
 use Time::ParseDate;
 use Time::Local qw(timegm);
 use JSON::PP;
+use Net::MQTT::Simple;
 use Data::Dumper;
 use strict;
 
-# NWS API (api.weather.gov). Replaces the old forecast.weather.gov HTML
-# scrape, which stopped returning usable markup. Gridpoint MTR/93,83 covers
-# 37.3228,-122.0566 -- the same point/gridpoint weather.pl already uses.
+# NWS data comes from weather.pl's retained weathergov/nws/* topics. The internet
+# (same gridpoint and point as weather.pl) is only the backup for when a topic is
+# older than these limits; if that happens, fix weather.pl rather than rely on it.
+my $k_sensor_conf      = '/home/pi/sensors/sensor.conf';
+my %k_feed_max_age     = ( alerts => 30 * 60, forecast => 2 * 3600 );
 my $k_nws_forecast_url = 'https://api.weather.gov/gridpoints/MTR/93,83/forecast';
 my $k_nws_alerts_url   =
     'https://api.weather.gov/alerts/active?point=37.3228%2C-122.0566';
@@ -305,13 +308,16 @@ sub calcPrecipChanceSeverity {
 sub updateForecast {
     my ($self) = @_;
 
-    my $data = $self->fetchNwsJson($k_nws_forecast_url);
-    unless ( $data && ref($data->{properties}{periods}) eq 'ARRAY' ) {
-        warn "Weather: NWS forecast response did not contain periods\n";
-        $self->clearForecastData();
-        return undef;
+    my $feed    = $self->readFeed();
+    my $periods = $feed->{forecast};
+    unless ($periods) {
+        my $data = $self->fetchNwsJson($k_nws_forecast_url);
+        $periods = $data->{properties}{periods} if $data;
     }
-    my $periods = $data->{properties}{periods};
+    unless ( ref($periods) eq 'ARRAY' ) {
+        warn "Weather: no forecast from the feed or NWS\n";
+        $periods = [];    # clears the forecast; warnings below still show
+    }
 
     my @forecast_text              = ();
     my @forecast_temps             = ();
@@ -365,12 +371,15 @@ sub updateForecast {
 
     # Active warnings/advisories from the NWS alerts endpoint.
     my @warning_text = ();
-    my $alerts = $self->fetchNwsJson($k_nws_alerts_url);
-    if ( $alerts && $alerts->{features} ) {
-        for my $feature ( @{ $alerts->{features} } ) {
-            my $formatted = $self->formatNwsAlert($feature->{properties} // {});
-            push( @warning_text, $formatted ) if $formatted;
-        }
+    my $alerts = $feed->{alerts};
+    unless ($alerts) {
+        my $data = $self->fetchNwsJson($k_nws_alerts_url);
+        $alerts = [ map { $_->{properties} // {} } @{ $data->{features} } ]
+            if $data && ref($data->{features}) eq 'ARRAY';
+    }
+    for my $props ( @{ $alerts || [] } ) {
+        my $formatted = $self->formatNwsAlert($props);
+        push( @warning_text, $formatted ) if $formatted;
     }
 
     $self->{ar_forecast_text}              = \@forecast_text;
@@ -382,6 +391,36 @@ sub updateForecast {
     $self->{ar_precip_severities}          = \@precip_severities;
     $self->{ar_warning_text}               = \@warning_text;
     $self->{ar_precip_amounts}             = \@precip_amounts;
+}
+
+# weather.pl's feed: { forecast => [periods], alerts => [alerts] }, leaving out whatever is missing or too old.
+sub readFeed {
+    my ($self) = @_;
+    my @kinds = sort keys %k_feed_max_age;
+    my @messages = eval {
+        open( my $fh, '<', $k_sensor_conf ) or die "$k_sensor_conf: $!\n";
+        my ($host) = join( '', <$fh> ) =~ /^mqtt_host\s*[=:]\s*(\S+)/m or die "no mqtt_host\n";
+        my $mqtt = Net::MQTT::Simple->new($host);
+        my @got  = $mqtt->get( [ map { "weathergov/nws/$_" } @kinds ], 5 );
+        $mqtt->disconnect();
+        @got;
+    };
+    warn "Weather: feed read failed: $@" if $@;
+
+    my %feed;
+    for my $i ( 0 .. $#kinds ) {
+        my ( $data, $time );
+        eval {
+            $data = decode_json( $messages[$i] // '' );
+            $time = $self->parseNwsTime( $data->{checked_at} );
+        };
+        if ( $time && time - $time <= $k_feed_max_age{ $kinds[$i] } && ref( $data->{items} ) eq 'ARRAY' ) {
+            $feed{ $kinds[$i] } = $data->{items};
+        } else {
+            warn "Weather: $kinds[$i] feed missing or old; asking NWS directly\n";
+        }
+    }
+    return \%feed;
 }
 
 sub clearForecastData {
@@ -414,6 +453,7 @@ sub formatNwsAlert {
 
     my $event = uc( $props->{event} // '' );
     return undef unless $event;
+    return undef if ( $props->{status} // 'Actual' ) ne 'Actual' || ( $props->{messageType} // '' ) eq 'Cancel';
 
     my $start_epoch = $self->parseNwsTime( $props->{onset} || $props->{effective} );
     my $end_epoch   = $self->parseNwsTime( $props->{ends} || $props->{expires} );

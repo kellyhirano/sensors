@@ -1,4 +1,4 @@
-"""Runs the real weather.pl with stub Perl modules and a fake curl; checks weathergov/warnings."""
+"""Runs the real weather.pl with stub Perl modules and a fake curl; checks the published warnings."""
 
 import json
 import os
@@ -13,6 +13,7 @@ SCRIPT = Path(__file__).resolve().parent.parent / 'weather.pl'
 STUBS = {
     'Weather.pm': 'package Weather; our $AUTOLOAD; sub new { bless {}, shift } sub AUTOLOAD { 1 } 1;',
     'JSON.pm': 'package JSON; use JSON::PP (); use parent "Exporter"; our @EXPORT = qw(to_json decode_json);'
+               'sub new { JSON::PP->new }'
                'sub to_json { JSON::PP->new->canonical->encode($_[0]) } *decode_json = \\&JSON::PP::decode_json; 1;',
     'DBI.pm': 'package DBI; 1;',
     'Net/MQTT/Simple.pm': 'package Net::MQTT::Simple; sub new { bless {}, shift } sub disconnect {}'
@@ -42,6 +43,7 @@ def run(tmp_path, reply, *args):
     r = subprocess.run(['perl', 'weather.pl', *(args or ('--exclude-forecast', '--silent'))],
                        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
     assert 'weewx/sensor\t' in r.stdout, r.stderr
+    run.topics = dict(l.split('\t', 1) for l in r.stdout.splitlines() if '\t' in l)
     got = [l.split('\t', 1)[1] for l in r.stdout.splitlines() if l.startswith('weathergov/warnings\t')]
     assert len(got) <= 1
     return json.loads(got[0]) if got else None
@@ -81,3 +83,16 @@ def test_no_alerts_publishes_empty_list(tmp_path):
 
 def test_hourly_run_publishes_even_if_the_forecast_fails(tmp_path):
     assert len(run(tmp_path, alerts(T), '--silent')) == 1
+
+
+def test_nws_feed_has_filtered_alerts_and_check_time(tmp_path):
+    run(tmp_path, alerts({**T, 'headline': 'Flood \u00e9', 'description': 'long'}, {'messageType': 'Cancel'}))
+    feed = json.loads(run.topics['weathergov/nws/alerts'])
+    assert re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ', feed['checked_at'])
+    assert [(a['event'], a['onset'], a['headline']) for a in feed['items']] == [('Flood Watch', T['onset'], 'Flood \u00e9')]
+    assert 'description' not in feed['items'][0]
+    config = json.loads(run.topics['homeassistant/sensor/weather_warnings_checked/config'])
+    assert config['state_topic'] == 'weathergov/nws/alerts' and config['device_class'] == 'timestamp'
+    assert config['json_attributes_topic'] == 'weathergov/nws/alerts'
+    run(tmp_path, None)
+    assert 'weathergov/nws/alerts' not in run.topics

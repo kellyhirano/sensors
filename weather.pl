@@ -149,10 +149,12 @@ unless ($verify_forecast) {
     my $nws_alerts = eval { fetch_url_json($k_nws_alerts_url) };
     # On a failed fetch, keep the retained list: publishing [] would look like an all-clear.
     if (ref($nws_alerts) eq 'HASH' && ref($nws_alerts->{features}) eq 'ARRAY') {
-        my @warnings = build_warnings_from_nws($nws_alerts);
+        my $alerts   = real_alerts($nws_alerts);
+        my @warnings = build_warnings($alerts);
         $mqtt_json = to_json(\@warnings);
         print STDERR "WARNINGS: $mqtt_json\n" unless $silent_output;
         $mqtt->retain('weathergov/warnings' => $mqtt_json);
+        publish_nws('alerts', $alerts);
     } else {
         print STDERR "WARNINGS: NWS alerts fetch failed; keeping the last published list\n";
     }
@@ -177,6 +179,7 @@ if ($verify_forecast) {
 }
 
 # --- Publish weathergov/forecast ---
+publish_nws('forecast', $nws_periods);
 $mqtt_json = to_json(\@forecasts);
 print STDERR "FORECAST: $mqtt_json\n" unless $silent_output;
 $mqtt->retain('weathergov/forecast' => $mqtt_json);
@@ -189,6 +192,40 @@ $mqtt->retain('weathergov/temptrend' => $mqtt_json);
 $mqtt->disconnect();
 
 # ===================== Subroutines =====================
+
+# NWS's own records plus when we last got them, for readers that need more than the short topics.
+# HA doesn't touch last_updated when a value repeats, so checked_at is the only sign of a dead feed.
+sub publish_nws {
+    my ($kind, $items) = @_;
+    my $json = JSON->new->ascii->canonical;
+    $mqtt->retain("weathergov/nws/$kind" => $json->encode(
+        { checked_at => strftime('%Y-%m-%dT%H:%M:%SZ', gmtime), items => $items }));
+    my $label = $kind eq 'alerts' ? 'Warnings' : 'Forecast';
+    my $id = 'weather_' . lc($label) . '_checked';
+    $mqtt->retain("homeassistant/sensor/$id/config" => $json->encode({
+        name              => "Weather $label Checked",
+        unique_id         => $id,
+        default_entity_id => "sensor.$id",
+        device_class      => 'timestamp',
+        entity_category   => 'diagnostic',
+        state_topic       => "weathergov/nws/$kind",
+        value_template    => '{{ value_json.checked_at }}',
+        # The alerts travel with their check time, so a reader can't pair a new time with an old list.
+        $kind eq 'alerts' ? (json_attributes_topic => "weathergov/nws/$kind") : (),
+    }));
+}
+
+# The active alerts, without tests and cancellations, cut to the fields a reader could show.
+sub real_alerts {
+    my ($nws_alerts) = @_;
+    my @fields = qw(event status messageType severity headline onset effective ends expires);
+    my @real;
+    for my $props (map { $_->{properties} // {} } @{$nws_alerts->{features}}) {
+        next if ($props->{status} // 'Actual') ne 'Actual' || ($props->{messageType} // '') eq 'Cancel';
+        push @real, { map { $_ => $props->{$_} } @fields };
+    }
+    return \@real;
+}
 
 sub fetch_url_json {
     my ($url) = @_;
@@ -277,14 +314,12 @@ sub format_alert_time {
     return ($today[6] == $lt[6]) ? $time_str : "$days[$lt[6]] $time_str";
 }
 
-sub build_warnings_from_nws {
-    my ($nws_alerts) = @_;
+sub build_warnings {
+    my ($alerts) = @_;
     my @warnings;
-    for my $feature (@{$nws_alerts->{features} // []}) {
-        my $props = $feature->{properties} // {};
+    for my $props (@$alerts) {
         my $event = uc($props->{event} // '');
         next unless $event;
-        next if ($props->{status} // 'Actual') ne 'Actual' || ($props->{messageType} // '') eq 'Cancel';
         my $end_time = $props->{ends} || $props->{expires} || '';
         my $end_desc = format_alert_time($end_time);
         my $desc = $end_desc ? 'thru ' . $end_desc : '';
