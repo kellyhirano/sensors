@@ -20,7 +20,7 @@ my $weather       = new Weather;
 my $fontrender    = new FontRender;
 my $custommessage = new CustomMessage;
 
-my $prev_bitmap     = '';
+my $prev_content    = '';
 my $screen_is_blank = 0;
 my $heartbeat_url   = $ENV{SIGN_HEARTBEAT_URL} || '';
 
@@ -44,6 +44,7 @@ while (1) {
         my $max_messages  = 8;
         my $num_messages  = 0;
         my $center_bitmap = 1;
+        my @texts;    # every scrolling message, to notice when one changes
 
         # check for custom message
         my @custom_messages = $custommessage->getMessages();
@@ -54,6 +55,7 @@ while (1) {
                 speed  => 5
             );
             $num_messages++;
+            push( @texts, $custom_message );
             print STDERR "CUSTOM: $custom_message\n";
         }
 
@@ -70,6 +72,7 @@ while (1) {
                   speed  => 5
               );
               $num_messages++;
+              push( @texts, $warning_text );
               print STDERR "WARNING: $warning_text\n";
             }
         }
@@ -84,6 +87,7 @@ while (1) {
                     effect => 'scroll',
                     speed  => 5
                 );
+                push( @texts, $ar_forecast_text->[$i] );
                 $num_messages++;
             }
         }
@@ -111,14 +115,15 @@ while (1) {
             );
         }
 
-        # only send if there's a change in the bitmap
-        if ( $current_weather_bitmap ne $prev_bitmap ) {
+        # only send if the bitmap or a message changed
+        my $content = join( "\0", $current_weather_bitmap, @texts );
+        if ( $content ne $prev_content ) {
             $sign->send( device => "/dev/sign" );
             print STDERR scalar(localtime) . ": updated\n";
         }
 
         # set state vars
-        $prev_bitmap     = $current_weather_bitmap;
+        $prev_content    = $content;
         $screen_is_blank = 0;
     }
 
@@ -130,6 +135,7 @@ while (1) {
             print STDERR scalar(localtime) . ": setting to black\n";
         }
         $screen_is_blank = 1;
+        $prev_content    = '';    # so the morning always redraws
     }
 
     if ($heartbeat_url) {
